@@ -330,6 +330,24 @@ function revisarNuevos(){
   const nuevos=ids.filter(id=>!pedidosVistos.has(id));ids.forEach(id=>pedidosVistos.add(id));
   const mios=nuevos.map(id=>S.lineas[id]).filter(l=>S.kfiltro==="todo"||l.grupo===S.kfiltro);
   if(mios.length&&sonidoOn()){sonarPedido();const mesas=[...new Set(mios.map(l=>(S.mesas[l.mesaId]||{}).nombre||l.mesaNombre))];toast("🔔 Nuevo pedido: "+mesas.join(", "))}}
+/* AVISO AL CELULAR AUNQUE ESTÉ BLOQUEADO: notificación push gratis por ntfy.sh (app "ntfy" en Android/iPhone) */
+function temaAvisos(){return S.avisos&&S.avisos.tema||""}
+function avisarCelular(titulo,mensaje,urgente){const tema=temaAvisos();if(!tema)return Promise.resolve(false);
+  /* POST sin Content-Type para que el navegador no haga preflight; ntfy lee el JSON del cuerpo */
+  return fetch("https://ntfy.sh/",{method:"POST",body:JSON.stringify({topic:tema,title:titulo,message:mensaje,priority:urgente?5:4,tags:["bell"]})}).then(r=>r.ok).catch(e=>{console.error(e);return false})}
+function panelAvisos(){const t=temaAvisos();
+  if(!t)return `<div class="panel stack"><b>📱 Aviso en el celular aunque esté bloqueado</b>
+    <p class="muted" style="margin:0">Cada pedido enviado a cocina llega como notificación al celular o tablet de cocina, aunque esté bloqueado o con otra app abierta. Usa la app gratuita <b>ntfy</b>, sin cuentas ni pagos.</p>
+    <div class="row"><button class="btn primary" data-act="avisos-crear">Activar avisos al celular</button></div></div>`;
+  return `<div class="panel stack"><b>📱 Aviso en el celular aunque esté bloqueado</b>
+    <ol style="margin:0;padding-left:20px;line-height:1.6">
+      <li>En el celular o tablet de cocina instala la app gratuita <b>ntfy</b>: <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener">Android (Play Store)</a> · <a href="https://apps.apple.com/app/ntfy/id1625396347" target="_blank" rel="noopener">iPhone / iPad (App Store)</a>.</li>
+      <li>Ábrela, acepta las notificaciones y toca <b>+</b>. En “Topic” escribe exactamente: <b class="num" style="font-size:18px;user-select:all">${esc(t)}</b> <button class="btn sm ghost" data-act="avisos-copiar">Copiar</button> y toca <b>Subscribe</b>.</li>
+      <li>Toca aquí abajo <b>Enviar aviso de prueba</b>. Debe sonar en el celular aunque esté bloqueado.</li>
+    </ol>
+    <p class="muted" style="margin:0">Puedes suscribir varios celulares al mismo canal. No compartas el nombre del canal fuera del restaurante.</p>
+    <div class="row"><button class="btn primary" data-act="avisos-prueba">Enviar aviso de prueba</button><button class="btn ghost" data-act="avisos-apagar">Apagar avisos al celular</button></div></div>`}
+
 /* mantener la pantalla encendida en cocina para que el aviso se escuche */
 async function pedirPantalla(){try{if(sonidoOn()&&S.view==="cocina"&&!wakeLock&&navigator.wakeLock&&document.visibilityState==="visible"){wakeLock=await navigator.wakeLock.request("screen");wakeLock.addEventListener("release",()=>{wakeLock=null})}else if((!sonidoOn()||S.view!=="cocina")&&wakeLock){wakeLock.release();wakeLock=null}}catch(e){}}
 document.addEventListener("pointerdown",()=>{if(sonidoOn()&&!audioListo())audioCtx()},{passive:true});
@@ -344,9 +362,11 @@ function vCocina(){
   return `<div class="stack">
    <div class="row" style="justify-content:space-between"><div class="row" style="gap:10px"><h2>Cocina</h2>
        <button class="btn sm ${sonidoOn()?"ok":""}" data-act="sonido" aria-pressed="${sonidoOn()}">${sonidoOn()?"🔔 Sonido activado":"🔕 Activar sonido"}</button>
-       ${sonidoOn()?`<button class="btn sm ghost" data-act="sonido-prueba">Probar</button>`:""}</div>
+       ${sonidoOn()?`<button class="btn sm ghost" data-act="sonido-prueba">Probar</button>`:""}
+       <button class="btn sm ${temaAvisos()?"ok":"ghost"}" data-act="avisos-panel" aria-pressed="${!!S.avisosPanel}">📱 Aviso con celular bloqueado${temaAvisos()?" ✓":""}</button></div>
      <div class="kds-filter">${filtros.map(([k,v])=>`<button class="cat-btn" data-act="kfiltro" data-id="${k}" aria-pressed="${S.kfiltro===k}">${v}</button>`).join("")}</div></div>
    ${sonidoOn()&&!audioListo()?`<div class="notice" data-act="sonido-prueba" style="cursor:pointer">🔔 Toca aquí una vez para activar el sonido de pedidos en este dispositivo.</div>`:""}
+   ${S.avisosPanel?panelAvisos():""}
    ${!sonidoOn()?`<div class="notice">Activa el sonido en el dispositivo de cocina para que suene cada vez que llegue un pedido.</div>`:""}
    <p class="muted" style="margin:0">Primero salen los platillos con <b>⚡ Prioridad</b>, luego las <b>Entradas</b> y después lo demás. Toca <b>Listo</b> cuando el platillo sale. Se queda en verde hasta que el mesero marque <b>Entregado</b>; con los dos checks desaparece.</p>
    ${grupos.length?`<div class="kds">${grupos.map(g=>`<section class="ticket"><header><b>${esc(g.nombre)}</b><span class="num">${g.urge?"⚡ ":""}${hora(g.inicio)}</span></header>
@@ -543,6 +563,13 @@ document.addEventListener("click",async ev=>{
     case "kfiltro":S.kfiltro=id;lsSet("kfiltro",id);render();break;
     case "sonido":{const on=!sonidoOn();lsSet("sonidoCocina",on?"1":null);if(on){sonarPedido();toast("Sonido de pedidos activado en este dispositivo")}else toast("Sonido apagado");pedirPantalla();render();break}
     case "sonido-prueba":sonarPedido();render();break;
+    case "avisos-panel":S.avisosPanel=!S.avisosPanel;render();break;
+    case "avisos-crear":{const a="abcdefghijkmnpqrstuvwxyz23456789";let r="";const v=new Uint32Array(10);crypto.getRandomValues(v);v.forEach(x=>r+=a[x%a.length]);
+      const tema="langostinos-"+r;S.avisos={tema};render();try{await S.db.doc("config/avisos").set({tema,creadoEn:Date.now()})}catch(e){fail(e)}break}
+    case "avisos-copiar":{const t=temaAvisos();try{await navigator.clipboard.writeText(t);toast("Copiado: "+t)}catch(e){toast(t)}break}
+    case "avisos-prueba":{b.disabled=true;const ok=await avisarCelular("Prueba · Mariscos Langostinos","Si ves esto, los avisos de cocina funcionan.");b.disabled=false;toast(ok?"Aviso de prueba enviado":"No se pudo enviar el aviso. Revisa el internet.");break}
+    case "avisos-apagar":openModal({k:uid(),type:"confirm",title:"Apagar avisos al celular",text:"Los celulares dejarán de recibir avisos de pedidos. Para volver a activarlos tendrás que suscribirlos a un canal nuevo.",ok:"Apagar",danger:true,
+      run:async()=>{S.avisos=null;render();try{await S.db.doc("config/avisos").delete()}catch(e){fail(e)}}});break;
     case "plato":{const cat=S.menu.categorias.find(c=>c.id===b.dataset.cat);const p=cat&&cat.platillos.find(x=>x.id===id);if(!p)return;
       if(p.libre)openModal({k:uid(),type:"precio",cat,p,val:""});
       else if(p.tamanos)openModal({k:uid(),type:"tamano",cat,p});
@@ -571,7 +598,10 @@ document.addEventListener("click",async ev=>{
     case "enviar":{const bs=lineasDe(S.selMesa).filter(l=>!enviada(l));const ahora=Date.now();b.disabled=true;
       bs.forEach(l=>{l.enviado=true;l.creadoEn=ahora});render();
       let ok=0;for(const l of bs){try{await S.db.collection("lineas").doc(l.id).update({enviado:true,creadoEn:ahora});ok++}catch(e){l.enviado=false;fail(e)}}
-      render();if(ok)toast(ok+" producto(s) enviados a cocina");break}
+      render();if(ok){toast(ok+" producto(s) enviados a cocina");
+        const env=bs.filter(l=>l.enviado&&l.cocina);if(env.length){const m=S.mesas[S.selMesa]||{};const ag={};env.forEach(l=>{const k=l.nombre+(l.variante?" "+l.variante:"");ag[k]=(ag[k]||0)+1});
+          avisarCelular("Nuevo pedido · "+(m.nombre||env[0].mesaNombre),Object.entries(ag).map(([k,n])=>n+" "+k).join(", "),env.some(l=>l.prioridad))}}
+      break}
     case "quitar":{const l=S.lineas[id];openModal({k:uid(),type:"confirm",title:"Quitar producto",text:`¿Quitar ${l.nombre} de la cuenta${l.listo?"? Cocina ya lo marcó como listo.":"?"}`,ok:"Quitar",danger:true,
       run:async()=>{delete S.lineas[id];render();try{await S.db.collection("lineas").doc(id).delete()}catch(e){fail(e)}}});break}
     case "m-confirm":{const r=S.modal.run;closeModal();r&&r();break}
@@ -664,6 +694,7 @@ function subscribeAll(db){
   db.doc("menu/carta").onSnapshot(s=>{S.menu=normMenu(s.exists?s.data():null);if(!r1&&!s.metadata.fromCache){r1=true;ready()}else render()},e=>console.error(e));
   db.collection("mesas").onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=Object.assign({id:d.id},d.data()));S.mesas=o;if(!r2&&!s.metadata.fromCache){r2=true;ready()}else render()},e=>console.error(e));
   db.collection("lineas").onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=Object.assign({id:d.id},d.data()));S.lineas=o;revisarNuevos();if(!r3&&!s.metadata.fromCache){r3=true;ready()}else render()},e=>console.error(e));
+  db.doc("config/avisos").onSnapshot(s=>{S.avisos=s.exists?s.data():null;if(S.view==="cocina")render()},e=>console.error(e));
   if(MODE==="web"){db.doc("estacion/actual").onSnapshot(s=>{S.estacion=s.exists?s.data():null},e=>{});if(ESTACION)iniciarEstacion()}
   subCorte();
 }
