@@ -205,7 +205,7 @@ details.cta ul{margin:6px 0 0;padding-left:18px;color:var(--muted);font-size:14p
 "use strict";
 const GRUPOS={alimentos:"Alimentos",cocteleria:"Coctelería",refrescos:"Refrescos"};
 const PAGOS={efectivo:"Efectivo",tarjeta:"Tarjeta",transferencia:"Transferencia"};
-const S={view:"ordenes",db:null,status:"loading",menu:null,mesas:{},lineas:{},selMesa:null,cat:null,kfiltro:"todo",
+const S={view:"ordenes",db:null,status:"loading",menu:null,mesas:{},lineas:{},selMesa:null,cat:null,kfiltro:lsGet("kfiltro")||"todo",
   fecha:hoy(),ventas:[],gastos:[],caja:null,menuDraft:null,modal:null,canWrite:true,stale:false};
 let unsubCorte=[];
 const MODE=(window.claude&&typeof window.claude.use==="function")?"claude":"web";
@@ -312,6 +312,29 @@ function vCuenta(m){
   </div>`;
 }
 
+/* AVISO DE PEDIDOS NUEVOS: sonido tipo mensaje + vibración, se activa por dispositivo */
+let AC=null,pedidosVistos=null,wakeLock=null;
+function sonidoOn(){return lsGet("sonidoCocina")==="1"}
+function audioCtx(){if(!AC){const C=window.AudioContext||window.webkitAudioContext;if(!C)return null;AC=new C()}if(AC.state!=="running")AC.resume().then(()=>{if(S.view==="cocina")render()}).catch(()=>{});return AC}
+function audioListo(){return !!AC&&AC.state==="running"}
+function sonarPedido(){const ac=audioCtx();if(!ac)return;const t0=ac.currentTime+0.03;
+  /* dos "pops" cortos que suben de tono, parecido a un mensaje de chat */
+  [[0,700,1100],[0.17,950,1500]].forEach(([d,f1,f2])=>{const o=ac.createOscillator(),g=ac.createGain();o.type="sine";
+    o.frequency.setValueAtTime(f1,t0+d);o.frequency.exponentialRampToValueAtTime(f2,t0+d+0.07);
+    g.gain.setValueAtTime(0.0001,t0+d);g.gain.exponentialRampToValueAtTime(0.7,t0+d+0.012);g.gain.exponentialRampToValueAtTime(0.0001,t0+d+0.15);
+    o.connect(g);g.connect(ac.destination);o.start(t0+d);o.stop(t0+d+0.17)});
+  try{navigator.vibrate&&navigator.vibrate([120,80,120])}catch(e){}}
+function revisarNuevos(){
+  const ids=Object.values(S.lineas).filter(l=>enviada(l)&&l.cocina&&!l.listo).map(l=>l.id);
+  if(pedidosVistos===null){pedidosVistos=new Set(ids);return}
+  const nuevos=ids.filter(id=>!pedidosVistos.has(id));ids.forEach(id=>pedidosVistos.add(id));
+  const mios=nuevos.map(id=>S.lineas[id]).filter(l=>S.kfiltro==="todo"||l.grupo===S.kfiltro);
+  if(mios.length&&sonidoOn()){sonarPedido();const mesas=[...new Set(mios.map(l=>(S.mesas[l.mesaId]||{}).nombre||l.mesaNombre))];toast("🔔 Nuevo pedido: "+mesas.join(", "))}}
+/* mantener la pantalla encendida en cocina para que el aviso se escuche */
+async function pedirPantalla(){try{if(sonidoOn()&&S.view==="cocina"&&!wakeLock&&navigator.wakeLock&&document.visibilityState==="visible"){wakeLock=await navigator.wakeLock.request("screen");wakeLock.addEventListener("release",()=>{wakeLock=null})}else if((!sonidoOn()||S.view!=="cocina")&&wakeLock){wakeLock.release();wakeLock=null}}catch(e){}}
+document.addEventListener("pointerdown",()=>{if(sonidoOn()&&!audioListo())audioCtx()},{passive:true});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")pedirPantalla()});
+
 function vCocina(){
   let ls=pendientesCocina();
   if(S.kfiltro!=="todo")ls=ls.filter(l=>l.grupo===S.kfiltro);
@@ -319,8 +342,12 @@ function vCocina(){
   const grupos=Object.keys(por).map(id=>({id,nombre:(S.mesas[id]||{}).nombre||por[id][0].mesaNombre,ls:por[id].sort((a,b)=>rangoCocina(a)-rangoCocina(b)||a.creadoEn-b.creadoEn)})).map(g=>Object.assign(g,{inicio:Math.min(...g.ls.map(l=>l.creadoEn)),urge:g.ls.some(l=>l.prioridad&&!l.listo)})).sort((a,b)=>(b.urge-a.urge)||a.inicio-b.inicio);
   const filtros=[["todo","Todo"],["alimentos","Alimentos"],["cocteleria","Coctelería"],["refrescos","Refrescos"]];
   return `<div class="stack">
-   <div class="row" style="justify-content:space-between"><h2>Cocina</h2>
+   <div class="row" style="justify-content:space-between"><div class="row" style="gap:10px"><h2>Cocina</h2>
+       <button class="btn sm ${sonidoOn()?"ok":""}" data-act="sonido" aria-pressed="${sonidoOn()}">${sonidoOn()?"🔔 Sonido activado":"🔕 Activar sonido"}</button>
+       ${sonidoOn()?`<button class="btn sm ghost" data-act="sonido-prueba">Probar</button>`:""}</div>
      <div class="kds-filter">${filtros.map(([k,v])=>`<button class="cat-btn" data-act="kfiltro" data-id="${k}" aria-pressed="${S.kfiltro===k}">${v}</button>`).join("")}</div></div>
+   ${sonidoOn()&&!audioListo()?`<div class="notice" data-act="sonido-prueba" style="cursor:pointer">🔔 Toca aquí una vez para activar el sonido de pedidos en este dispositivo.</div>`:""}
+   ${!sonidoOn()?`<div class="notice">Activa el sonido en el dispositivo de cocina para que suene cada vez que llegue un pedido.</div>`:""}
    <p class="muted" style="margin:0">Primero salen los platillos con <b>⚡ Prioridad</b>, luego las <b>Entradas</b> y después lo demás. Toca <b>Listo</b> cuando el platillo sale. Se queda en verde hasta que el mesero marque <b>Entregado</b>; con los dos checks desaparece.</p>
    ${grupos.length?`<div class="kds">${grupos.map(g=>`<section class="ticket"><header><b>${esc(g.nombre)}</b><span class="num">${g.urge?"⚡ ":""}${hora(g.inicio)}</span></header>
      ${g.ls.map((l,i)=>{const m=mins(l.creadoEn);const tc=(l.listo?"ready":m>=20?"t-bad":m>=10?"t-warn":"")+(l.prioridad&&!l.listo?" prio":"");const prev=g.ls[i-1];
@@ -513,7 +540,9 @@ document.addEventListener("click",async ev=>{
   switch(act){
     case "sel-mesa":S.selMesa=id;render();break;
     case "cat":S.cat=id;render();break;
-    case "kfiltro":S.kfiltro=id;render();break;
+    case "kfiltro":S.kfiltro=id;lsSet("kfiltro",id);render();break;
+    case "sonido":{const on=!sonidoOn();lsSet("sonidoCocina",on?"1":null);if(on){sonarPedido();toast("Sonido de pedidos activado en este dispositivo")}else toast("Sonido apagado");pedirPantalla();render();break}
+    case "sonido-prueba":sonarPedido();render();break;
     case "plato":{const cat=S.menu.categorias.find(c=>c.id===b.dataset.cat);const p=cat&&cat.platillos.find(x=>x.id===id);if(!p)return;
       if(p.libre)openModal({k:uid(),type:"precio",cat,p,val:""});
       else if(p.tamanos)openModal({k:uid(),type:"tamano",cat,p});
@@ -622,7 +651,7 @@ function subCorte(){
   unsubCorte.push(db.collection("caja").doc(f).onSnapshot(s=>{if(S.fecha!==f)return;S.caja=s.exists?s.data():null;render()},e=>console.error(e)));
 }
 
-function route(){const v=(location.hash||"#ordenes").slice(1);S.view=["ordenes","cocina","corte","menu"].includes(v)?v:"ordenes";if(S.view!=="menu")S.menuDraft=null;render()}
+function route(){const v=(location.hash||"#ordenes").slice(1);S.view=["ordenes","cocina","corte","menu"].includes(v)?v:"ordenes";if(S.view!=="menu")S.menuDraft=null;pedirPantalla();render()}
 window.addEventListener("hashchange",route);
 setInterval(()=>{if(!S.modal&&(S.view==="cocina"||S.view==="ordenes")&&!(document.activeElement&&document.activeElement.tagName==="INPUT"))render()},30000);
 
@@ -634,7 +663,7 @@ function subscribeAll(db){
   let r1=false,r2=false,r3=false;
   db.doc("menu/carta").onSnapshot(s=>{S.menu=normMenu(s.exists?s.data():null);if(!r1&&!s.metadata.fromCache){r1=true;ready()}else render()},e=>console.error(e));
   db.collection("mesas").onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=Object.assign({id:d.id},d.data()));S.mesas=o;if(!r2&&!s.metadata.fromCache){r2=true;ready()}else render()},e=>console.error(e));
-  db.collection("lineas").onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=Object.assign({id:d.id},d.data()));S.lineas=o;if(!r3&&!s.metadata.fromCache){r3=true;ready()}else render()},e=>console.error(e));
+  db.collection("lineas").onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=Object.assign({id:d.id},d.data()));S.lineas=o;revisarNuevos();if(!r3&&!s.metadata.fromCache){r3=true;ready()}else render()},e=>console.error(e));
   if(MODE==="web"){db.doc("estacion/actual").onSnapshot(s=>{S.estacion=s.exists?s.data():null},e=>{});if(ESTACION)iniciarEstacion()}
   subCorte();
 }
